@@ -740,3 +740,65 @@ test('the waves how-to names the feature cap only when the projection used one (
   assert.match(renderBoard(view({ featureCap: 2 })), /A wave takes tickets from at most two features at a time, in the sections' order; a ticket of another feature that an in-flight feature waits on takes that feature's place in a wave\./);
   assert.doesNotMatch(renderBoard(view()), /at most two features/);
 });
+
+// ---- feature tags on every ticket (issue #564) ----------------------------
+
+const tagsIn = (markup) => [...markup.matchAll(/<span class="feat-tag">([^<]*)<\/span>/g)].map((m) => m[1]);
+/** The in-flight card for issue `n`, from its opening tag to the end of its title line. */
+const cardOf = (html, n) => {
+  const at = html.indexOf(`<div class="card"><div class="top"><a href="https://github.com/o/r/issues/${n}"`);
+  assert.notEqual(at, -1, `no card for ${n}`);
+  return html.slice(at, html.indexOf('<div class="t">', at));
+};
+/** The Shipped table's markup, from its heading to the end of its disclosure. */
+const shippedTable = (html) => html.slice(html.indexOf('<h2>Shipped <small>')).split('</details>')[0];
+const shippedRow = (html, short) => shippedTable(html).match(new RegExp(`<tr><td class="n"><a href="[^"]*">${short}</a></td>[\\s\\S]*?</tr>`))?.[0];
+
+test('every road-ahead node and in-flight card shows its feature as a tag, none for Other (issue #564)', () => {
+  const html = renderBoard(secView({ trackers: { 1: TRACKER, 2: TRACKER, 8: TRACKER } }));
+  for (const [ref, want] of [[R(2), ['Alpha']], [R(3), ['Beta']], [R(8), ['Alpha']], [R(4), []]]) {
+    assert.deepEqual(tagsIn(nodeOf(html, ref)), want, ref);
+  }
+  assert.deepEqual(tagsIn(cardOf(html, 2)), ['Alpha']);
+  assert.match(nodeOf(html, R(2)), /<div class="top"><a [^>]*>r#2<\/a><span class="chip [^>]*>[^<]*<\/span><\/div><span class="feat-tag">Alpha<\/span>/);
+});
+
+test('a ticket\'s tag is its section\'s name, so tag and heading never disagree (issue #564)', () => {
+  const html = renderBoard(secView());
+  for (const { head, refs } of sectionsIn(html)) {
+    for (const r of refs) {
+      assert.deepEqual(tagsIn(nodeOf(html, r)), head.startsWith('Other ') ? [] : [head.split(' ')[0]], `${r} in ${head}`);
+    }
+  }
+});
+
+test('the tag is escaped plain text, from the notes entry or the tracker title (issue #564)', () => {
+  const html = renderBoard(secView({ features: { [R(3)]: 'Mods <i>&' }, trackers: { 2: { ...TRACKER, title: '<b>Odd</b> & co: x' } } }));
+  assert.deepEqual(tagsIn(nodeOf(html, R(3))), ['Mods &lt;i&gt;&amp;']);
+  assert.deepEqual(tagsIn(nodeOf(html, R(2))), ['&lt;b&gt;Odd&lt;/b&gt; &amp; co']);
+  assert.doesNotMatch(html.replace(/<style>[\s\S]*?<\/style>/, ''), /<i>&|<b>Odd/);
+});
+
+test('an outside node shows its own tracker\'s name (issue #564)', () => {
+  const v = outsideView();
+  const outsideTickets = v.outsideTickets.map((t) => ({ ...t, tracker: { ref: O(70), title: 'Elsewhere: theirs', url: 'https://github.com/x/y/issues/70' } }));
+  assert.deepEqual(tagsIn(nodeOf(renderBoard({ ...v, outsideTickets }), O(90))), ['Elsewhere']);
+});
+
+test('the Shipped table has a Feature column after Ticket, empty for Other (issue #564)', () => {
+  const withTracker = renderBoard(secView({ trackers: { 1: TRACKER, 2: TRACKER, 8: TRACKER } }));
+  assert.match(shippedTable(withTracker), /<table><thead><tr><th>Ticket<\/th><th>Feature<\/th><th>Title<\/th><th>PR<\/th>/);
+  assert.match(shippedRow(withTracker, 'r#1'), /^<tr><td class="n"><a [^>]*>r#1<\/a><\/td><td>Alpha<\/td><td>Ticket 1/);
+  assert.match(shippedRow(renderBoard(secView()), 'r#1'), /^<tr><td class="n"><a [^>]*>r#1<\/a><\/td><td><\/td><td>Ticket 1/);
+});
+
+test('a board with no features draws no tag (issue #564)', () => {
+  assert.deepEqual(tagsIn(renderBoard(view())), []);
+});
+
+test('the feature tag is an outline with no fill and no literal colour, quieter than the chip (issue #564)', () => {
+  const rule = PAGE_CSS.match(/(?:^|[}\n])\.feat-tag\{[^}]*\}/)?.[0] ?? '';
+  assert.match(rule, /border:1px solid var\(--line\)/);
+  assert.match(rule, /color:var\(--ink2\)/);
+  assert.doesNotMatch(rule, /background|#[0-9a-f]{3,6}/i);
+});
