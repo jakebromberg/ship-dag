@@ -6,7 +6,7 @@
 // with its zone label. The stylesheet and the page's scripts (road ahead, burn-up keys,
 // reload) are inlined from assets.mjs so the page needs nothing beside it.
 
-import { orderSteps, formatPacific, compareRefs, leadingWaveNumber, roadTo, boardSections, sectionIndex } from './model.mjs';
+import { orderSteps, formatPacific, compareRefs, leadingWaveNumber, roadTo, boardSections, sectionIndex, ticketFeature, OTHER_SECTION } from './model.mjs';
 import { STAGES } from './stage.mjs';
 import { parseRef } from '../lib/ref.mjs';
 import { PAGE_CSS, ROAD_JS, BURN_JS, RELOAD_JS } from './assets.mjs';
@@ -156,6 +156,9 @@ export function renderBoard(v) {
   const shown = SHOWN.filter(({ status }) => status !== 'outside' || counts.outside);
   const notes = v.notes || {};
   const ms = new Map((v.milestones || []).map((m) => [m.ref, m]));
+  // The feature a ticket sits under: the same answer the road-ahead sections use, '' for Other.
+  const featureName = (ref) => { const f = ticketFeature(display.get(ref) ?? { ref }, notes.features); return f && f.name !== OTHER_SECTION ? f.name : ''; };
+  const featTag = (ref) => (featureName(ref) ? html`<span class="feat-tag">${featureName(ref)}</span>` : '');
   const badge = (ref) => (ms.has(ref) ? html`<div class="ms-badge">Milestone: ${ms.get(ref).name}</div>` : '');
 
   const h = [html`<!doctype html><html lang="en"><head><meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1">`
@@ -180,7 +183,7 @@ export function renderBoard(v) {
   const defaultSubtitle = v.current ? `wave ${v.current.id}` : '';
   h.push(html`<h2>In flight <small>${notes.wave || defaultSubtitle}</small></h2>`);
   h.push(flight.length
-    ? html`<div class="cards">${flight.map((t) => html`<div class="card"><div class="top">${link(t.ref)}${chip('flight', t.stage)}</div>${badge(t.ref)}${hostLine(t.remote)}<div class="t">${t.title}</div><div>${list(prLinks(t, ['open', 'merged']), ' ')}</div>${t.note && html`<div class="note">${t.note}</div>`}</div>`)}</div>`
+    ? html`<div class="cards">${flight.map((t) => html`<div class="card"><div class="top">${link(t.ref)}${chip('flight', t.stage)}</div>${featTag(t.ref)}${badge(t.ref)}${hostLine(t.remote)}<div class="t">${t.title}</div><div>${list(prLinks(t, ['open', 'merged']), ' ')}</div>${t.note && html`<div class="note">${t.note}</div>`}</div>`)}</div>`
     : html`<p class="sub">No PR open right now.</p>`);
   const just = v.current ? v.tickets.filter((t) => t.status === 'shipped' && v.current.refs.has(t.ref)) : [];
   if (just.length) {
@@ -188,15 +191,15 @@ export function renderBoard(v) {
   }
 
   h.push(html`<h2>Road ahead <small>every open ticket, in dependency order</small></h2>`);
-  h.push(roadAhead(v, byRef, display, link, notes.gates || {}, badge, owned));
+  h.push(roadAhead(v, byRef, display, link, notes.gates || {}, badge, owned, featTag));
 
   const shipped = required.filter((t) => t.status === 'shipped').sort((a, b) => (b.closedAt || '').localeCompare(a.closedAt || ''));
   h.push(html`<h2>Shipped <small>${plural(shipped.length, 'ticket')}, newest first</small></h2><details><summary>Show all ${shipped.length}</summary>`
-    + html`<div class="tw"><table><thead><tr><th>Ticket</th><th>Title</th><th>PR</th><th>Wave</th><th>Closed</th></tr></thead><tbody>${shipped.map((t) => {
+    + html`<div class="tw"><table><thead><tr><th>Ticket</th><th>Feature</th><th>Title</th><th>PR</th><th>Wave</th><th>Closed</th></tr></thead><tbody>${shipped.map((t) => {
       const merged = prLinks(t, ['merged']);
       const m = ms.get(t.ref);
       const reached = m?.state === 'reached' ? html` <span class="ms-tag reached">Milestone${m.name === t.title ? '' : `: ${m.name}`}</span>` : '';
-      return html`<tr><td class="n">${link(t.ref)}</td><td>${t.title}${reached}${t.outside ? html` <span class="owner">${list(['outside this run', owned(t.ref)].filter(Boolean), ' · ')}</span>` : ''}</td><td class="n">${merged.length ? list(merged, ' ') : html`<span class="meta">—</span>`}</td><td class="n">${t.shippedWave || ''}</td><td class="n">${formatPacific(t.closedAt)}</td></tr>`;
+      return html`<tr><td class="n">${link(t.ref)}</td><td>${featureName(t.ref)}</td><td>${t.title}${reached}${t.outside ? html` <span class="owner">${list(['outside this run', owned(t.ref)].filter(Boolean), ' · ')}</span>` : ''}</td><td class="n">${merged.length ? list(merged, ' ') : html`<span class="meta">—</span>`}</td><td class="n">${t.shippedWave || ''}</td><td class="n">${formatPacific(t.closedAt)}</td></tr>`;
     })}</tbody></table></div></details>`);
   for (const g of v.before || []) {
     h.push(html`<details><summary>Shipped before this run: ${link(g.ref, null, g.url)} — ${g.title} `
@@ -231,7 +234,7 @@ function repoBars(tickets, repoLabel) {
 }
 
 /** The Milestones table: one row per milestone, in `milestones`' order, with its state and projected wave. */
-function roadAhead(v, byRef, display, link, gates, badge, owned) {
+function roadAhead(v, byRef, display, link, gates, badge, owned, featTag) {
   const g = v.graph;
   const h = [];
   const sorted = (refs) => [...refs].sort(compareRefs);
@@ -304,7 +307,7 @@ function roadAhead(v, byRef, display, link, gates, badge, owned) {
         // A blocker in another section is not drawn as a line, so its feature is named here.
         const after = [...g.direct.get(r)].sort((a, b) => g.stepOf.get(a) - g.stepOf.get(b) || compareRefs(a, b))
           .map((p) => (secOf.get(p) === k ? v.shortRef(p) : `${v.shortRef(p)} (${sections[secOf.get(p)].name})`)).join(', ');
-        h.push(html`<div class="node s-${st}${chain.has(r) ? ' crit' : ''}${road.has(r) ? ' mpath' : ''}" tabindex="0" data-ref="${r}" data-sec="${k}"><div class="top">${link(r)}${chip(st, t.stage)}</div>${badge(r)}${hostLine(t.remote)}<div class="t" title="${title}">${title}</div><div class="wn${wave(r).now ? ' now' : ''}">${waveText(r)}</div>${gates[r] && html`<div class="gate">Needs: ${gates[r]}</div>`}<div class="dep">${after ? `after ${after}` : 'nothing open before it'}</div><div class="dep">${runDesc(r) ? `unblocks ${runDesc(r)}` : 'nothing waits on it'}</div></div>`);
+        h.push(html`<div class="node s-${st}${chain.has(r) ? ' crit' : ''}${road.has(r) ? ' mpath' : ''}" tabindex="0" data-ref="${r}" data-sec="${k}"><div class="top">${link(r)}${chip(st, t.stage)}</div>${featTag(r)}${badge(r)}${hostLine(t.remote)}<div class="t" title="${title}">${title}</div><div class="wn${wave(r).now ? ' now' : ''}">${waveText(r)}</div>${gates[r] && html`<div class="gate">Needs: ${gates[r]}</div>`}<div class="dep">${after ? `after ${after}` : 'nothing open before it'}</div><div class="dep">${runDesc(r) ? `unblocks ${runDesc(r)}` : 'nothing waits on it'}</div></div>`);
       }
       h.push('</div></div>');
     }
