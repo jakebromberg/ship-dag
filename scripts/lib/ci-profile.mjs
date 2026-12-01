@@ -10,6 +10,7 @@
 // review gate's to catch. Steps 5 and 6.2 look again when they run, and run `scripts/ci` only when the worktree has it
 // (`inWorktree`), so a script merged after step 4 never runs in a worktree that predates it.
 import { existsSync, readFileSync } from 'node:fs';
+import { homedir } from 'node:os';
 import { join } from 'node:path';
 import { ghCli, ghErrorBody, ghFailure, withBackoff } from './gh.mjs';
 
@@ -45,9 +46,40 @@ export function localLintRule(localLint) {
   return `Local lint (binding): for the lint step of local CI, run \`${command}\`.${list ? ` Never run ${list} in this session.` : ''}${localLint.note ? ` ${localLint.note}` : ''}`;
 }
 
-/** The registry's `profiles` map, keyed by `owner/repo`. */
-export function loadProfiles(path = PROFILES) {
-  return JSON.parse(readFileSync(path, 'utf8')).profiles;
+/** Where this machine's own profile entries live: `$SHIP_DAG_PROFILES_LOCAL`, else `$XDG_CONFIG_HOME/ship-dag/repo-ci-profiles.local.json`, else `<home>/.config/ship-dag/repo-ci-profiles.local.json`. An empty variable counts as unset. */
+export function localProfilesPath(env = process.env, home = homedir()) {
+  if (env.SHIP_DAG_PROFILES_LOCAL) return env.SHIP_DAG_PROFILES_LOCAL;
+  return join(env.XDG_CONFIG_HOME || join(home, '.config'), 'ship-dag', 'repo-ci-profiles.local.json');
+}
+
+/** The `profiles` map of the machine-local file at `path`; a missing file is no entries, an unreadable or malformed one throws. */
+function readLocalProfiles(path) {
+  let text;
+  try {
+    text = readFileSync(path, 'utf8');
+  } catch (e) {
+    if (e.code === 'ENOENT') return {};
+    throw e;
+  }
+  let profiles;
+  try {
+    profiles = JSON.parse(text).profiles;
+  } catch (e) {
+    throw new Error(`${path}: not valid JSON (${e.message})`);
+  }
+  if (profiles === null || typeof profiles !== 'object' || Array.isArray(profiles)) throw new Error(`${path}: must be an object with a \`profiles\` map keyed by owner/repo`);
+  return profiles;
+}
+
+/**
+ * The registry's `profiles` map, keyed by `owner/repo`. Reading the shipped registry (no `path`) also reads the
+ * machine-local file at `localPath` (default `localProfilesPath()`), whose entries are added and replace a shipped
+ * entry of the same key whole, so a repo's profile that names this machine's paths stays out of the tracked file.
+ * A `path` given without a `localPath` reads that file alone.
+ */
+export function loadProfiles(path = PROFILES, localPath = path === PROFILES ? localProfilesPath() : null) {
+  const shipped = JSON.parse(readFileSync(path, 'utf8')).profiles;
+  return localPath ? { ...shipped, ...readLocalProfiles(localPath) } : shipped;
 }
 
 const registryCommands = (entry) => (Array.isArray(entry?.commands) && entry.commands.length > 0 ? entry.commands : null);

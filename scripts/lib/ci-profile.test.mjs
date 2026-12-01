@@ -3,7 +3,7 @@ import assert from 'node:assert/strict';
 import { chmodSync, mkdirSync, mkdtempSync, rmSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
-import { REPO_CI_COMMAND, ciProfileFor, inWorktree, loadProfiles, repoCiScript, resolveCiProfile } from './ci-profile.mjs';
+import { REPO_CI_COMMAND, ciProfileFor, inWorktree, loadProfiles, localProfilesPath, repoCiScript, resolveCiProfile } from './ci-profile.mjs';
 import { TOOLCHAINS } from './hosts.mjs';
 import { testHost } from './host-fixture.mjs';
 import { splitByHost, toolchainsNeeded } from './split-by-host.mjs';
@@ -153,6 +153,59 @@ test("inWorktree: a repo-declared profile whose worktree lacks scripts/ci has no
 test('loadProfiles reads the shipped registry', () => {
   assert.ok(loadProfiles()['jakebromberg/code-audit-pipeline']?.commands?.length > 0);
 });
+
+for (const [name, env, expected] of [
+  ['SHIP_DAG_PROFILES_LOCAL wins', { SHIP_DAG_PROFILES_LOCAL: '/x/p.json', XDG_CONFIG_HOME: '/xdg' }, '/x/p.json'],
+  ['XDG_CONFIG_HOME next', { XDG_CONFIG_HOME: '/xdg' }, '/xdg/ship-dag/repo-ci-profiles.local.json'],
+  ['the home directory last', {}, '/home/me/.config/ship-dag/repo-ci-profiles.local.json'],
+  ['an empty variable counts as unset', { SHIP_DAG_PROFILES_LOCAL: '', XDG_CONFIG_HOME: '' }, '/home/me/.config/ship-dag/repo-ci-profiles.local.json'],
+]) {
+  test(`localProfilesPath: ${name}`, () => {
+    assert.equal(localProfilesPath(env, '/home/me'), expected);
+  });
+}
+
+/** A scratch registry pair: the shipped file and, when `local` is given, the machine-local one. */
+function withRegistries(shipped, local, fn) {
+  const dir = mkdtempSync(join(tmpdir(), 'profiles-'));
+  try {
+    const shippedPath = join(dir, 'shipped.json');
+    const localPath = join(dir, 'local.json');
+    writeFileSync(shippedPath, JSON.stringify({ profiles: shipped }));
+    if (local !== undefined) writeFileSync(localPath, typeof local === 'string' ? local : JSON.stringify(local));
+    return fn(shippedPath, localPath);
+  } finally { rmSync(dir, { recursive: true, force: true }); }
+}
+
+test('loadProfiles with no local file is the shipped registry', () => {
+  withRegistries({ 'a/b': { commands: ['x'] } }, undefined, (shipped, local) => {
+    assert.deepEqual(loadProfiles(shipped, local), { 'a/b': { commands: ['x'] } });
+  });
+});
+
+test('loadProfiles adds a machine-local entry and lets it replace a shipped one whole', () => {
+  withRegistries({ 'a/b': { baseBranch: 'main', commands: ['x'] }, 'c/d': { commands: ['y'] } }, { profiles: { 'a/b': { commands: ['z'] }, 'e/f': { commands: ['w'] } } }, (shipped, local) => {
+    assert.deepEqual(loadProfiles(shipped, local), { 'a/b': { commands: ['z'] }, 'c/d': { commands: ['y'] }, 'e/f': { commands: ['w'] } });
+  });
+});
+
+test('loadProfiles reads only the shipped file when it is given a path and no local one', () => {
+  withRegistries({ 'a/b': { commands: ['x'] } }, { profiles: { 'e/f': { commands: ['w'] } } }, (shipped) => {
+    assert.deepEqual(Object.keys(loadProfiles(shipped)), ['a/b']);
+  });
+});
+
+for (const [name, local, message] of [
+  ['unparseable JSON', '{', /local\.json: not valid JSON/],
+  ['no profiles object', { hosts: {} }, /profiles/],
+  ['profiles that is an array', { profiles: [] }, /profiles/],
+]) {
+  test(`loadProfiles refuses a local file with ${name}`, () => {
+    withRegistries({ 'a/b': { commands: ['x'] } }, local, (shipped, localPath) => {
+      assert.throws(() => loadProfiles(shipped, localPath), message);
+    });
+  });
+}
 
 test('every toolchain the shipped profiles declare is one hosts.json can list', () => {
   for (const [repo, entry] of Object.entries(loadProfiles())) {
