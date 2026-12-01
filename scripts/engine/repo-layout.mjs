@@ -205,6 +205,11 @@ export function worktreeModeOf(env = process.env, warn = (m) => process.stderr.w
   return "";
 }
 
+/** `SHIP_DAG_WORKTREE_SLOTS=off` keeps fresh worktrees for the whole run; any other value leaves the engine's default. */
+export function worktreeSlotsOff(env = process.env) {
+  return (env.SHIP_DAG_WORKTREE_SLOTS || "").trim().toLowerCase() === "off";
+}
+
 function memo(cache, key, compute) {
   if (!cache.has(key)) cache.set(key, compute());
   return cache.get(key);
@@ -245,6 +250,8 @@ export function layoutWorktreeHooks(deriveWorktreeHooks, options = {}) {
     repoOf,
     worktreeRoot,
     getBranchName: (issue) => `orchestrator/${issue.branchSlug ?? issue.slug}`,
+    // A repo with scripts/worktree-slot.sh gets a warm slot (slot-<n>/<checkout>, one folder deeper than the layout above) unless the run opts out.
+    ...(worktreeSlotsOff(env) ? { slots: false } : {}),
   });
 
   // Sibling mode: rename the worktree dir, not the branch.
