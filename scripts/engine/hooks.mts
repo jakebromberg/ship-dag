@@ -7,7 +7,8 @@
 // off that repo's OWN base branch (derived from origin/HEAD, so a repo on
 // `master` is honored, not assumed `main`), and creates the worktree in the
 // sibling <repo>-worktrees/ directory (or beside the checkout for a submodule
-// package; see repo-layout.mjs). Per-repo CI + the merge-step base branch
+// package; see repo-layout.mjs), or takes a warm slot from the repo's
+// scripts/worktree-slot.sh when it has one (SHIP_DAG_WORKTREE_SLOTS=off opts out). Per-repo CI + the merge-step base branch
 // come from the `repos:` map that emit-config.mjs writes into the config.
 //
 // `.mts` (not `.ts`) so tsx always treats this as ESM — the dynamic import of the

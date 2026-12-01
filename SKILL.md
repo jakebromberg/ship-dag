@@ -303,7 +303,7 @@ Every issue that reaches a terminal-for-this-wave state emits one JSON record �
 ## Guardrails (non-negotiable)
 
 - **Anonymity** — no Claude/Claude Code attribution in commits, PRs, issue comments, anywhere. Ghost-writer mode.
-- **Worktree per issue** — created before any code; removed via `/cleanup` after merge.
+- **Worktree per issue** — created before any code; removed via `/cleanup` after merge. A repo with `scripts/worktree-slot.sh` gets a warm slot (`<root>/slot-<n>/<checkout>`) instead of a fresh worktree, falling back to a fresh one when every slot is held; `/cleanup` releases a slot and never removes it. `SHIP_DAG_WORKTREE_SLOTS=off` keeps fresh worktrees.
 - **CI before push** — local lint/format/typecheck/tests must pass before any push.
 - **No auto-retry loops** — ≤2 manual retries on infra failure, then stop and report cost (rerunning after a `lease: no slot` denial is not an infra-failure retry; the two-denial give-up bounds it). The two-denial give-up applies to hook denials in engine sessions and subagents; the main agent's `run-ci-profile.mjs` exit 75 in step 6.2 is bounded instead by that step's 15-minute preflight and its 30-minute cap, which goes to point F whatever the pressure.
 - **Data safety** — never reset/overwrite collected data; surgical changes only.
