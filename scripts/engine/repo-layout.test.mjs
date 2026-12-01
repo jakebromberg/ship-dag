@@ -315,3 +315,72 @@ test('a submodule under a superproject resolves, a plain superproject subdir nev
     rmSync(root, { recursive: true, force: true });
   }
 });
+
+// ------------------------------------------------------- warm worktree slots (issue #566)
+//
+// claude-orchestrator's deriveWorktreeHooks hands a repo that has scripts/worktree-slot.sh a slot, `<root>/slot-<n>/<repo>`,
+// one folder deeper than `<repo>-worktrees/<slug>`. These tests use a fake factory, so they hold with any CO_HOME.
+
+/** A factory that records what layoutWorktreeHooks passed it and answers every path with `slotPath`. */
+function slotFactory(slotPath) {
+  const seen = { options: undefined, setUp: [], removed: [] };
+  const factory = (options) => {
+    seen.options = options;
+    return {
+      getWorktreePath: (issue) => (seen.last = issue, slotPath),
+      getBranchName: options.getBranchName,
+      setUpWorktree: async (issue) => void seen.setUp.push(issue),
+      removeWorktree: async (issue) => void seen.removed.push(issue),
+    };
+  };
+  return { factory, seen };
+}
+
+test('SHIP_DAG_WORKTREE_SLOTS=off passes slots: false; anything else leaves the engine default', () => {
+  for (const [value, expected] of [['off', false], [' OFF ', false], ['', undefined], ['on', undefined], [undefined, undefined]]) {
+    const { factory, seen } = slotFactory('/slots/slot-1/R');
+    layoutWorktreeHooks(factory, { reposDir: '/repos', env: value === undefined ? {} : { SHIP_DAG_WORKTREE_SLOTS: value } });
+    assert.equal(seen.options.slots, expected, `value ${JSON.stringify(value)}`);
+    assert.equal('slots' in seen.options, expected !== undefined, `value ${JSON.stringify(value)}`);
+  }
+});
+
+test('a slot path from the engine passes through getWorktreePath, setUpWorktree and removeWorktree unchanged in adjacent mode', async () => {
+  const { factory, seen } = slotFactory('/slots/slot-1/R');
+  const hooks = layoutWorktreeHooks(factory, { reposDir: '/repos', env: { SHIP_DAG_WORKTREE_MODE: 'adjacent' } });
+  const issue = { number: 3, slug: 'fix-it', repo: 'WXYC/R' };
+
+  assert.equal(hooks.getWorktreePath(issue), '/slots/slot-1/R');
+  await hooks.setUpWorktree(issue);
+  await hooks.removeWorktree(issue);
+
+  assert.deepEqual(seen.setUp, [issue]);
+  assert.deepEqual(seen.removed, [issue]);
+});
+
+test('in sibling mode the guard accepts a slot, which is a worktree of the repo, and the engine sees the renamed slug and the real branch slug', async () => {
+  const root = join(here, '..', '..', '.test-scratch', `repo-layout-slots-${process.pid}`);
+  rmSync(root, { recursive: true, force: true });
+  try {
+    const shared = join(root, 'Shared');
+    mkdirSync(shared, { recursive: true });
+    cloneFixture(root, 'WXYC/wallpaper-ios', join(shared, 'Wallpaper'), {
+      'Package.swift': '.package(name: "Analytics", path: "../Analytics")',
+    });
+    const slot = join(root, 'slots', 'slot-1', 'Wallpaper');
+    mkdirSync(dirname(slot), { recursive: true });
+    git(join(shared, 'Wallpaper'), 'worktree', 'add', '-q', '-b', 'orchestrator/s', slot);
+    const { factory, seen } = slotFactory(slot);
+    const hooks = layoutWorktreeHooks(factory, { reposDir: shared, env: {} });
+    const issue = { number: 1, slug: 's', repo: 'WXYC/wallpaper-ios' };
+
+    assert.equal(hooks.getWorktreePath(issue), slot);
+    await hooks.setUpWorktree(issue);
+    assert.equal(seen.setUp.length, 1);
+    assert.equal(seen.setUp[0].slug, 'Wallpaper--s');
+    assert.equal(seen.setUp[0].branchSlug, 's');
+    assert.equal(seen.options.getBranchName(seen.setUp[0]), 'orchestrator/s');
+  } finally {
+    rmSync(root, { recursive: true, force: true });
+  }
+});
