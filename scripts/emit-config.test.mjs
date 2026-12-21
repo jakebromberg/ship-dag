@@ -7,7 +7,7 @@ import { spawnSync } from 'node:child_process';
 import { fileURLToPath } from 'node:url';
 import { realRunGh } from './lib/gh.mjs';
 import { deriveSlug, buildConfig, buildConfigsByHost, unknownCiRepos, unknownComplexities, validateSpec, ghReadRef } from './emit-config.mjs';
-import { localLintRule } from './lib/ci-profile.mjs';
+import { heavyJobsRule, localLintRule } from './lib/ci-profile.mjs';
 import { load as loadTuning } from './lib/tuning.mjs';
 import { waveSidecar } from './lib/wave-sidecar.mjs';
 import { testHost } from './lib/host-fixture.mjs';
@@ -914,3 +914,45 @@ for (const [name, localLint] of [
     assert.throws(() => buildConfig(linted(localLint)), /localLint/);
   });
 }
+
+// A repo that declares where its heavy jobs go (`heavyJobs: {command, note?}`, usually in the machine-local profile file,
+// since the command names this machine's tooling) has that rule appended to each of its issues' descriptions, after the
+// local-lint rule: an implementer that only reads the user's global rules sends its red and green runs to whichever
+// queue it happens to reach first.
+const HEAVY_JOBS = { command: 'balance-run --kind test', note: 'Gates and merges stay in the local queue.' };
+const HEAVY_JOBS_RULE = heavyJobsRule(HEAVY_JOBS);
+const balanced = (heavyJobs, localLint) => spec({
+  repos: { 'WXYC/library-metadata-lookup': { baseBranch: 'main', commands: ['npm run lint:changed'], heavyJobs, localLint } },
+  issues: [{ number: 924, repo: 'WXYC/library-metadata-lookup', digest: 'Cap it.', sourceEstimate: 120 }],
+});
+
+test('a declared heavy-jobs route is appended to the description, naming its command and note', () => {
+  assert.equal(buildConfig(balanced(HEAVY_JOBS)).issues[0].description, `${TODAY_BUDGETED}\n\n${HEAVY_JOBS_RULE}`);
+  assert.match(HEAVY_JOBS_RULE, /^Heavy jobs \(binding\): .*`balance-run --kind test`.* Gates and merges stay in the local queue\.$/);
+});
+
+test('a heavy-jobs route follows the local-lint rule when a repo declares both', () => {
+  assert.equal(buildConfig(balanced(HEAVY_JOBS, LOCAL_LINT)).issues[0].description, `${TODAY_BUDGETED}\n\n${LOCAL_LINT_RULE}\n\n${HEAVY_JOBS_RULE}`);
+});
+
+for (const [name, heavyJobs] of [['absent', undefined], ['null', null]]) {
+  test(`a heavy-jobs route ${name} leaves the description exactly as today's`, () => {
+    assert.equal(buildConfig(balanced(heavyJobs)).issues[0].description, TODAY_BUDGETED);
+  });
+}
+
+for (const [name, heavyJobs] of [
+  ['a string', 'balance-run'],
+  ['missing its command', { note: 'x' }],
+  ['a blank command', { command: '  ' }],
+  ['a non-string note', { command: 'balance-run', note: 3 }],
+  ['carrying an unknown key', { command: 'balance-run', kinds: ['test'] }],
+]) {
+  test(`a heavyJobs that is ${name} is refused, naming the repo`, () => {
+    assert.throws(() => validateSpec(balanced(heavyJobs)), /heavyJobs on WXYC\/library-metadata-lookup/);
+  });
+}
+
+test("a heavy-jobs route never reaches the engine config's repos map", () => {
+  assert.deepEqual(buildConfig(balanced(HEAVY_JOBS)).repos['WXYC/library-metadata-lookup'], { baseBranch: 'main', postSessionCheck: { commands: ['npm run lint:changed'] } });
+});
