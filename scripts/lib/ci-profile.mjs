@@ -46,6 +46,29 @@ export function localLintRule(localLint) {
   return `Local lint (binding): for the lint step of local CI, run \`${command}\`.${list ? ` Never run ${list} in this session.` : ''}${localLint.note ? ` ${localLint.note}` : ''}`;
 }
 
+/** What is wrong with a registry `heavyJobs`, or '' when it is absent or well formed: an object with only the keys command and note, a non-blank string `command`, `note` a string. */
+export function heavyJobsProblem(h) {
+  if (h == null) return '';
+  if (typeof h !== 'object' || Array.isArray(h)) return 'must be an object';
+  const unknown = Object.keys(h).filter((k) => !['command', 'note'].includes(k));
+  if (unknown.length > 0) return `has unknown key(s) ${unknown.join(', ')} (known: command, note)`;
+  if (typeof h.command !== 'string' || !h.command.trim()) return 'command must be a non-blank string';
+  if (h.note != null && typeof h.note !== 'string') return 'note must be a string';
+  return '';
+}
+
+/**
+ * The "Heavy jobs (binding)" rule for a registry `heavyJobs` (`{command, note?}`), or '' when it declares no command:
+ * the route a repo's red and green test runs, sweeps and in-run A/B measurements take (a script that picks this
+ * machine's queue or another host's). The command usually names this machine's tooling, so the entry belongs in the
+ * machine-local profile file; `note` says what stays local.
+ */
+export function heavyJobsRule(heavyJobs) {
+  const command = typeof heavyJobs?.command === 'string' ? heavyJobs.command.trim() : '';
+  if (!command) return '';
+  return `Heavy jobs (binding): send every red or green test run, mutation sweep and in-run A/B measurement through \`${command}\` from its first submission, never straight into the local queue.${heavyJobs.note ? ` ${heavyJobs.note}` : ''}`;
+}
+
 /** Where this machine's own profile entries live: `$SHIP_DAG_PROFILES_LOCAL`, else `$XDG_CONFIG_HOME/ship-dag/repo-ci-profiles.local.json`, else `<home>/.config/ship-dag/repo-ci-profiles.local.json`. An empty variable counts as unset. */
 export function localProfilesPath(env = process.env, home = homedir()) {
   if (env.SHIP_DAG_PROFILES_LOCAL) return env.SHIP_DAG_PROFILES_LOCAL;
@@ -87,14 +110,14 @@ const registryCommands = (entry) => (Array.isArray(entry?.commands) && entry.com
 /**
  * `{ repo, baseBranch, commands, source }` for `repo`: the registry entry's commands (`source: 'registry'`), else
  * `[REPO_CI_COMMAND]` when `hasScript` (`'repo'`), else `[]` (`'none'`). `baseBranch` is the entry's, else
- * `defaultBranch` (the repo's, from `repoCiScript`), else `main`. The entry's `host`, `toolchains` and `localLint`, when it sets
+ * `defaultBranch` (the repo's, from `repoCiScript`), else `main`. The entry's `host`, `toolchains`, `localLint` and `heavyJobs`, when it sets
  * them, ride along for split-by-host.mjs.
  */
 export function resolveCiProfile(repo, profiles, { hasScript = false, defaultBranch } = {}) {
   const entry = profiles[repo];
   const baseBranch = entry?.baseBranch || defaultBranch || 'main';
   const registry = registryCommands(entry);
-  const placement = Object.fromEntries(['host', 'toolchains', 'localLint'].filter((k) => entry?.[k] !== undefined).map((k) => [k, entry[k]]));
+  const placement = Object.fromEntries(['host', 'toolchains', 'localLint', 'heavyJobs'].filter((k) => entry?.[k] !== undefined).map((k) => [k, entry[k]]));
   if (registry) return { repo, baseBranch, commands: registry, source: 'registry', ...placement };
   if (hasScript) return { repo, baseBranch, commands: [REPO_CI_COMMAND], source: 'repo', ...placement };
   return { repo, baseBranch, commands: [], source: 'none', ...placement };
