@@ -50,6 +50,11 @@ test('resolveCiProfile carries the entry\'s host and toolchains, and only when i
   assert.deepEqual(resolveCiProfile(R, { [R]: { commands: ['npm test'] } }), { repo: R, baseBranch: 'main', commands: ['npm test'], source: 'registry' });
 });
 
+test("an entry's heavyJobs rides along with the resolved profile, so emit-config can render its rule", () => {
+  const heavyJobs = { command: 'balance-run --kind test' };
+  assert.deepEqual(resolveCiProfile(R, { [R]: { commands: ['npm test'], heavyJobs } }).heavyJobs, heavyJobs);
+});
+
 test('REPO_CI_COMMAND is the bare convention, run from the worktree root', () => {
   assert.equal(REPO_CI_COMMAND, 'scripts/ci');
 });

@@ -7,8 +7,8 @@ import { mkdtempSync, readFileSync, rmSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { fileURLToPath } from 'node:url';
-import { localLintRuleCli, reposMap } from './ci-profile.mjs';
-import { loadProfiles, localLintProblem, localLintRule } from './lib/ci-profile.mjs';
+import { heavyJobsRuleCli, localLintRuleCli, reposMap } from './ci-profile.mjs';
+import { heavyJobsRule, loadProfiles, localLintProblem, localLintRule } from './lib/ci-profile.mjs';
 import { ghStubBin, graphqlFailure, restFailure } from './lib/gh-fixture.mjs';
 
 const SCRIPT = fileURLToPath(new URL('./ci-profile.mjs', import.meta.url));
@@ -171,4 +171,20 @@ test('localLintRuleCli prints the rule for a declared repo and nothing for an un
   assert.deepEqual(run('WXYC/a'), [0, `${localLintRule({ command: 'x' })}\n`]);
   assert.deepEqual(run('WXYC/b'), [0, '']);
   assert.deepEqual(run('WXYC/c'), [0, '']);
+});
+
+// The fallback implement paths append the heavy-jobs rule to the digest the same way they append the local-lint rule.
+test('--heavy-jobs-rule prints the rule for a declared repo, nothing for an undeclared one, and refuses a malformed one', () => {
+  const heavyJobs = { command: 'balance-run --kind test', note: 'Gates stay local.' };
+  for (const [profiles, code, printed, warned] of [
+    [{ [REGISTERED]: { heavyJobs } }, 0, `${heavyJobsRule(heavyJobs)}\n`, ''],
+    [{}, 0, '', ''],
+    [{ [REGISTERED]: { heavyJobs: { note: 'x' } } }, 2, '', `ci-profile: heavyJobs on ${REGISTERED} command must be a non-blank string\n`],
+  ]) {
+    let out = '';
+    let err = '';
+    assert.equal(heavyJobsRuleCli(REGISTERED, { profiles, out: (t) => { out += t; }, err: (t) => { err += t; } }), code);
+    assert.equal(out, printed);
+    assert.equal(err, warned);
+  }
 });
