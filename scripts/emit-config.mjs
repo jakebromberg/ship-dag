@@ -33,7 +33,7 @@
 //     "wave":           "14b",                       // optional; the wave counter W (a number or a string such as "14b") — recorded in the wave sidecar
 //     "blockOn":        "correctness,security",      // optional; the run's --block-on, as that comma string or an array — recorded (parsed) in the wave sidecar; an unknown category exits 2
 //     "repos": {                                    // per-repo base branch + CI profile: ci-profile.mjs prints this map (its `source` is ignored)
-//       "owner/repo": { "baseBranch": "main", "commands": ["ruff check .", "pytest -q"], "localLint": { "command": "npm run lint:changed", "forbid": ["npm run lint"] } }   // localLint optional: appended to each of the repo's issue descriptions
+//       "owner/repo": { "baseBranch": "main", "commands": ["ruff check .", "pytest -q"], "localLint": { "command": "npm run lint:changed", "forbid": ["npm run lint"] } }   // localLint and heavyJobs ({command, note?}) optional: each appended to the repo's issue descriptions
 //     },
 //     "issues": [
 //       { "number": 924, "repo": "owner/repo", "title": "...", "complexity": "normal",
@@ -60,7 +60,7 @@ import { stringOption } from './lib/cli-args.mjs';
 import { loadHosts } from './lib/hosts.mjs';
 import { isMain } from './lib/is-main.mjs';
 import { realRunGh } from './lib/gh.mjs';
-import { localLintProblem, localLintRule } from './lib/ci-profile.mjs';
+import { heavyJobsProblem, heavyJobsRule, localLintProblem, localLintRule } from './lib/ci-profile.mjs';
 import { refKey } from './lib/ref.mjs';
 import { splitByHost } from './lib/split-by-host.mjs';
 import { load as loadTuning } from './lib/tuning.mjs';
@@ -153,6 +153,14 @@ export function withLineBudget(description, sourceEstimate) {
 // prompt tells it to follow such a rule. A repo with no declaration (or one without a command) gets its description untouched.
 export function withLocalLint(description, localLint) {
   const rule = localLintRule(localLint);
+  return rule ? `${description}\n\n${rule}` : description;
+}
+
+// A repo's heavy-jobs route (`heavyJobs: {command, note?}`, usually from the machine-local profile file) rides on the
+// description after the local-lint rule, for the same reason: the implementer otherwise sends its red and green runs to
+// whichever queue it reaches first. A repo with no declaration gets its description untouched.
+export function withHeavyJobs(description, heavyJobs) {
+  const rule = heavyJobsRule(heavyJobs);
   return rule ? `${description}\n\n${rule}` : description;
 }
 
@@ -260,6 +268,8 @@ export function validateSpec(spec, tuning = loadTuning()) {
   for (const [repo, profile] of Object.entries(spec.repos ?? {})) {
     const problem = localLintProblem(profile?.localLint);
     if (problem) errors.push(`localLint on ${repo} ${problem}.`);
+    const heavy = heavyJobsProblem(profile?.heavyJobs);
+    if (heavy) errors.push(`heavyJobs on ${repo} ${heavy}.`);
   }
   try {
     specBlockOn(spec.blockOn);
@@ -307,7 +317,7 @@ export function buildConfig(spec, tuning = loadTuning(), { readRef, warn } = {})
       repo: repoOfIssue(issue, spec),
       dependsOn: [], // every ready-wave issue is independent → one flat parallel wave
       description: withMergedSinceTriage(
-        withLocalLint(withLineBudget(withDecisions(issue.digest || 'See the GitHub issue for the canonical spec.', issue.decisions), issue.sourceEstimate), spec.repos?.[repoOfIssue(issue, spec)]?.localLint),
+        withHeavyJobs(withLocalLint(withLineBudget(withDecisions(issue.digest || 'See the GitHub issue for the canonical spec.', issue.decisions), issue.sourceEstimate), spec.repos?.[repoOfIssue(issue, spec)]?.localLint), spec.repos?.[repoOfIssue(issue, spec)]?.heavyJobs),
         { texts: [issue.digest ?? '', ...(issue.decisions ?? [])], repo: repoOfIssue(issue, spec), self: number, base: repos[repoOfIssue(issue, spec)].baseBranch, triagedAt: issue.triagedAt, readRef: readOnce, warn },
       ),
     };
