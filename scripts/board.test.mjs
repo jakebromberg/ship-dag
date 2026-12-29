@@ -1048,3 +1048,73 @@ test('render projects the waves by feature: the current wave\'s feature, then tw
   assert.deepEqual([3, 4, 5].map(wave), [cur + 1, cur + 1, cur + 2], 'two features in the next wave, the third after');
   assert.match(html, /at most two features at a time/);
 });
+
+// What the page says in words comes from GitHub, or from a note that names its day and its ticket.
+for (const [name, row, listed, tile] of [
+  ['open and unblocked', { labels: ['hitl-gate'] }, true, 1],
+  ['open and blocked', { labels: ['hitl-gate'], blockers: [R(1)] }, true, 0],
+  ['closed', { labels: ['hitl-gate'], state: 'CLOSED', closedAt: DURING_RUN }, false, 0],
+  ['open with no label', {}, false, 0],
+]) {
+  test(`"Waiting on you" and its tile, for a ticket that is ${name}`, async () => {
+    const s = setUp({ files: { 'dag.json': { ...SPEC, edges: [] } } });
+    const { code, html, err } = await run(['render', '--run-id', RUN], { ...s, runGh: fakeGh({ ...TABLE, [R(2)]: row }).runGh });
+    assert.equal(code, 0, err.join('\n'));
+    const part = html.slice(html.indexOf('<h2>Waiting on you'), html.indexOf('<h2>In flight'));
+    assert.equal(part.includes('Title 2'), listed);
+    assert.match(html, new RegExp(`<b>${tile}</b><span>waiting on you</span>`));
+  });
+}
+
+test('a dated note is drawn while its ticket is open, even one outside the run, which joins neither the counts nor the road ahead', async () => {
+  const callouts = [{ title: 'Open one', text: 'Hear it.', date: '2026-10-08', ref: R(50) }, { title: 'Closed one', date: '2026-10-08', ref: R(51) }];
+  const s = setUp({ files: { 'board-notes.json': { callouts } } });
+  const gh = fakeGh({ ...TABLE, [R(50)]: {}, [R(51)]: { state: 'CLOSED', closedAt: DURING_RUN } });
+  const { code, html, err } = await run(['render', '--run-id', RUN], { ...s, runGh: gh.runGh });
+  assert.equal(code, 0, err.join('\n'));
+  assert.match(html, /Open one/);
+  assert.match(html, /issues\/50"/);
+  assert.ok(!html.includes('Closed one'));
+  assert.match(html, /<b>1\/3<\/b><span>shipped<\/span>/);
+  assert.ok(!html.includes(`data-ref="${R(50)}"`));
+  assert.equal(gh.calls.length, 1, 'read in the same batched query');
+});
+
+test('an undated note and a hand-written wave line are left off the page, each with a warning that says why', async () => {
+  const s = setUp({ files: { 'board-notes.json': { wave: 'Old wave line', callouts: [{ title: 'Undated', text: 'x', ref: R(1) }] } } });
+  const { code, html, err } = await run(['render', '--run-id', RUN], { ...s, runGh: fakeGh(TABLE).runGh });
+  assert.equal(code, 0);
+  assert.ok(!html.includes('Undated') && !html.includes('Old wave line'));
+  assert.ok(err.some((m) => /board-notes.*"Undated".*date/.test(m)), err.join('\n'));
+  assert.ok(err.some((m) => /board-notes wave/.test(m)), err.join('\n'));
+});
+
+const LANES = '## Running now\n\n1. **Invented lane (#100).** Go.\n';
+/** `gh` whose REST read of o/r#200 answers `body`, or throws when it is an Error. */
+const withLanes = (gh, body) => async (args) => {
+  if (args[1] !== 'repos/o/r/issues/200') return gh.runGh(args);
+  if (body instanceof Error) throw body;
+  return JSON.stringify({ body });
+};
+test('board.json\'s laneOrder puts the run\'s place in the lane order on the page', async () => {
+  const s = setUp({ files: { 'board.json': { ...BOARD, issueSet: { epic: R(100) }, laneOrder: R(200) } } });
+  const { code, html, err } = await run(['render', '--run-id', RUN], { ...s, runGh: withLanes(fakeGh({ ...TABLE, [R(100)]: {} }), LANES) });
+  assert.equal(code, 0, err.join('\n'));
+  assert.match(html, /Running now, lane 1: Invented lane \(#100\)\./);
+});
+
+test('a lane order that cannot be read warns and leaves the rest of the page standing', async () => {
+  const s = setUp({ files: { 'board.json': { ...BOARD, laneOrder: R(200) } } });
+  const { code, html, err } = await run(['render', '--run-id', RUN], { ...s, runGh: withLanes(fakeGh(TABLE), restFailure(404, 'Not Found', ['api', 'x'])) });
+  assert.equal(code, 0, err.join('\n'));
+  assert.ok(!html.includes(', lane '));
+  assert.ok(err.some((m) => m.includes('lane order') && m.includes(R(200))), err.join('\n'));
+});
+
+test('SKILL.md and README say that notes need a date and a ref, and name laneOrder', () => {
+  for (const file of ['../SKILL.md', '../README.md']) {
+    const text = readFileSync(new URL(file, import.meta.url), 'utf8');
+    assert.match(text, /`laneOrder`/, file);
+    assert.match(text, /`date`[^.]*`ref`/, file);
+  }
+});
