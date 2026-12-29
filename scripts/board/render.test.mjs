@@ -453,11 +453,11 @@ test('renderBoard escapes a predecessor\'s title', () => {
 const STARTED = '2026-10-08T12:00:00Z'; // 5 AM PDT; the view's now is 1:30 PM PDT
 const chart = (html) => html.slice(html.indexOf('<section class="burn"'), html.indexOf('</section>') + 10);
 
-test('renderBoard puts the burn-up under the headline counts, above Needs attention and In flight', () => {
+test('renderBoard puts the burn-up under the headline counts, above Waiting on you and In flight', () => {
   const html = renderBoard(view({ startedAt: STARTED }));
   const at = html.indexOf('<section class="burn"');
   assert.ok(at > html.indexOf('class="repos"'), 'below the repo bars');
-  assert.ok(at < html.indexOf('Needs attention') && at < html.indexOf('In flight'));
+  assert.ok(at < html.indexOf('<h2>Waiting on you') && at < html.indexOf('<h2>In flight'));
   assert.match(html, /<h2>Burn-up <small>/);
 });
 
