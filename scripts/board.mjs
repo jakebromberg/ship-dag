@@ -4,6 +4,8 @@
 // engine already leaves in the run family; `refresh` is `render` after re-fetching the graph spec, in one command. The board's four files live in the family's base dir (`runBaseDir`).
 // board.json's optional `predecessors: ["owner/repo#N", ...]` names epics whose work came before this run: render reads their
 // leaf sub-issues (recursively, paged) in extra batched queries and shows the closed ones as "Shipped before this run".
+// board.json's optional `laneOrder: "owner/repo#N"` names an issue whose numbered items, under `##` headings, order the lanes
+// of work: the page shows the run's place in it (one more REST call).
 // A ref GraphQL has no issue for is read once through REST, which follows a transfer: a transferred issue (or predecessor
 // epic) is shown under its old ref, linked to its new home, with a warning; a ref REST cannot find either fails the render.
 // `refresh` reads board.json's `issueSet` (`{epic: "owner/repo#N"}` or `{repo, label}`), fetches the spec with
@@ -30,7 +32,8 @@ import { dirname, join } from 'node:path';
 import { fileURLToPath } from 'node:url';
 import { fetchSpec as planWavesFetchSpec } from './plan-waves.mjs';
 import { renderBoard } from './board/render.mjs';
-import { FEATURES_IN_FLIGHT, boardSections, buildGraph, classify, closedKind, makeRepoLabel, makeShortRef, milestones, projectWaves, sectionIndex, shippedBefore } from './board/model.mjs';
+import { FEATURES_IN_FLIGHT, MILESTONE_LABEL, boardSections, buildGraph, classify, closedKind, makeRepoLabel, makeShortRef, milestones, projectWaves, sectionIndex, shippedBefore } from './board/model.mjs';
+import { datedNotes, laneLines, noteRefs } from './board/notes.mjs';
 import { fetchPredecessors } from './board/predecessors.mjs';
 import { readBoard, readJson, readNotes, readRetros, resolveRun, runBaseDir, runWaves } from './board/run.mjs';
 import { deriveStage, readFamily } from './board/stage.mjs';
@@ -197,6 +200,22 @@ const featureTracker = (top, shared) => (top && !shared.has(refKey(top.ref)) ? t
 /** Whether a ticket closed as shipped (not without shipping) at or after `startedAt` (epoch ms): a null `closedAt` never is. */
 const shippedSince = ({ state, stateReason, closedAt }, startedAt) => state === 'CLOSED' && closedKind(stateReason) === 'shipped' && closedAt != null && Date.parse(closedAt) >= startedAt;
 
+/**
+ * The run's place in the lane order board.json's `laneOrder` names (`owner/repo#N`), read through one REST call beside the
+ * other reads; none when it names no issue. The page stands without it, so a read that fails only warns.
+ */
+async function laneOrder(ref, deps, warn) {
+  if (ref === undefined) return () => [];
+  try {
+    const { repo, number } = asRef(ref);
+    const { body } = JSON.parse(await withBackoff(() => deps.runGh(['api', `repos/${repo}/issues/${number}`]), { repo, sleep: deps.sleep }));
+    return (run) => laneLines(body, { repo, ...run });
+  } catch (err) {
+    warn(`the lane order ${ref} could not be read, so the page leaves it out: ${err.message}`);
+    return () => [];
+  }
+}
+
 /** Everything `render` reads, the tickets' GitHub state included, turned into `renderBoard`'s input. */
 async function gather({ run, dir, dirs, flag, rebuild, deps, warn }) {
   const waves = runWaves({ runId: run.runId, runDir: dir }, { warn, dirs });
@@ -220,12 +239,13 @@ async function gather({ run, dir, dirs, flag, rebuild, deps, warn }) {
   const moved = transfers(deps, warn);
   const walk = fetchPredecessors(predecessors, (q) => answer(q, deps, SUB_ISSUES), { transferredTo: moved });
   walk.catch(() => {});
+  const lanes = laneOrder(board.laneOrder, deps, warn);
   // The run's tickets, as the spec and the run's files name them: the members, then what the waves, retros and notes add.
   // They are the roots of the required set (issue #522).
   const memberRefs = spec.members ?? [...nodes, ...(spec.done ?? [])];
   const added = [...waves.flatMap((w) => w.refs), ...retro, ...(notes.extraRefs ?? [])];
   const roots = new Set([...memberRefs, ...added]);
-  const wanted = [...new Set([...roots, ...nodes, ...(spec.edges ?? []).flatMap((e) => [e.blocked, e.blockedBy]), ...(epic ? [epic] : [])])];
+  const wanted = [...new Set([...roots, ...nodes, ...(spec.edges ?? []).flatMap((e) => [e.blocked, e.blockedBy]), ...(epic ? [epic] : []), ...noteRefs(notes.callouts)])];
   const startedAt = Date.parse(board.startedAt);
   if (Number.isNaN(startedAt)) warn(`board.json startedAt ${JSON.stringify(board.startedAt)} is not a date: closed outside blockers are not counted`);
   const info = new Map(); // ref → the issue GitHub returned
@@ -280,9 +300,12 @@ async function gather({ run, dir, dirs, flag, rebuild, deps, warn }) {
     const prs = prsOf(issue);
     const open = prs.find((p) => p.state === 'open');
     const item = notes.items?.[ref] ?? {};
+    const labels = issue.labels?.nodes.map((l) => l.name) ?? []; // a hitl-gate label makes a milestone (issue #518)
+    const openBlockers = new Set(allEdges.filter((e) => e.blocked === ref && state.get(e.blockedBy) === 'OPEN').map((e) => e.blockedBy)).size;
+    const labelled = labels.includes(MILESTONE_LABEL);
+    // A labelled ticket is the operator's once nothing is open before it; until then it is blocked like any other.
     const status = classify({
-      state: issue.state, stateReason: issue.stateReason, hasOpenPr: !!open, owned: item.owner === 'you',
-      openBlockers: allEdges.filter((e) => e.blocked === ref && state.get(e.blockedBy) === 'OPEN').length,
+      state: issue.state, stateReason: issue.stateReason, hasOpenPr: !!open, owned: item.owner === 'you' || (labelled && !openBlockers), openBlockers,
     });
     const wave = issue.state === 'OPEN' && latest.get(ref);
     // A remote host's ticket reads the copy host-run keeps of its engine files; with none yet, or a stale one from an
@@ -290,8 +313,7 @@ async function gather({ run, dir, dirs, flag, rebuild, deps, warn }) {
     const remote = wave && remoteSource(wave, family.dirs, ref);
     const engineDir = remote?.dir && !remote.unreachable ? remote.dir : wave?.dir;
     const derived = wave && deriveStage({ dir: engineDir, ref, waveTs: wave.mtimeMs, family, blockOn: board.blockOn, prOpen: !!open, openPr: open?.number });
-    const labels = issue.labels?.nodes.map((l) => l.name) ?? []; // a hitl-gate label makes a milestone (issue #518)
-    return { ref, title: issue.title, url: issue.url, labels, status, tracker: featureTracker(topParent(issue, shared), shared), stage: derived || item.stage, note: item.note, prs, createdAt: issue.createdAt, closedAt: issue.closedAt, shippedWave: latest.get(ref)?.id, ...(remote && { remote }) };
+    return { ref, title: issue.title, url: issue.url, labels, status, forYou: labelled || item.owner === 'you', openBlockers, tracker: featureTracker(topParent(issue, shared), shared), stage: derived || item.stage, note: item.note, prs, createdAt: issue.createdAt, closedAt: issue.closedAt, shippedWave: latest.get(ref)?.id, ...(remote && { remote }) };
   });
 
   const openRefs = tickets.filter((t) => t.status !== 'shipped' && t.status !== 'dropped').map((t) => t.ref);
@@ -332,12 +354,15 @@ async function gather({ run, dir, dirs, flag, rebuild, deps, warn }) {
       warn(`board-notes milestones names ${ref}, which is not a ticket of this run`);
     }
   }
+  const { shown: dated, hidden } = datedNotes(notes.callouts, (ref) => state.get(ref));
+  for (const { title, why } of hidden) warn(`board-notes callout ${JSON.stringify(title)} is left off the page: ${why}`);
+  if (notes.wave) warn('board-notes wave is no longer drawn: use a callout with a date and a ref');
   const newest = waves[waves.length - 1];
   const current = { id: newest.id, refs: new Set(newest.refs) };
   // The run's own tickets and the outside ones it counts (issue #522) are left out: any other closed blocker still shipped before.
   const before = shippedBefore(await walk, [...refs, ...done]);
   const repos = [...refs, ...outsideTickets.flatMap((t) => [t.ref, ...(t.owner.home ? [t.owner.home.ref] : [])]),
-    ...before.flatMap((g) => [g.ref, ...g.shipped.map((l) => l.ref)])].map((ref) => asRef(ref).repo);
+    ...before.flatMap((g) => [g.ref, ...g.shipped.map((l) => l.ref)]), ...dated.map((n) => n.ref)].map((ref) => asRef(ref).repo);
   const shortRef = makeShortRef(repos, board.abbreviations);
   const scope = epic ? { url: info.get(epic).url, label: shortRef(epic), title: info.get(epic).title }
     : board.issueSet?.label ? { url: `https://github.com/${board.issueSet.repo}/issues?q=label%3A${encodeURIComponent(board.issueSet.label)}`, label: board.issueSet.label, title: board.issueSet.repo } : null;
@@ -349,7 +374,7 @@ async function gather({ run, dir, dirs, flag, rebuild, deps, warn }) {
     title: board.title, runId: board.runId ?? run.runId, scope, now: deps.now().toISOString(), tickets, outsideTickets, graph, current,
     out: flag('--out') ?? board.out ?? join(dir, 'board.html'),
     waves: projected, milestones: milestones({ tickets, graph, waves: projected, notes }), shortRef,
-    repoLabel: makeRepoLabel(repos, board.abbreviations), notes, rebuild, before, startedAt: board.startedAt, featureCap: FEATURES_IN_FLIGHT,
+    repoLabel: makeRepoLabel(repos, board.abbreviations), notes, dated: dated.map((n) => ({ ...n, url: info.get(n.ref).url })), lane: (await lanes)({ epic, open: openRefs }), rebuild, before, startedAt: board.startedAt, featureCap: FEATURES_IN_FLIGHT,
   };
 }
 
