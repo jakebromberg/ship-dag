@@ -43,7 +43,8 @@ function view(over = {}) {
     waves: projectWaves(graph, status, current),
     shortRef: makeShortRef(['o/r']),
     repoLabel: makeRepoLabel(['o/r']),
-    notes: { callouts: [{ owner: 'you', title: 'Pick a rule', text: 'Two places disagree.' }] },
+    notes: {},
+    dated: [{ title: 'Pick a rule', text: 'Two places disagree.', date: '2026-10-07', ref: R(3) }],
     rebuild: 'node scripts/board.mjs render --run-id sd-20261008-120000',
     ...over,
   };
@@ -51,7 +52,7 @@ function view(over = {}) {
 
 test('renderBoard emits every section a reader relies on', () => {
   const html = renderBoard(view());
-  for (const heading of ['Needs attention', 'In flight', 'Road ahead', 'Shipped', "Can't be ordered", 'Closed without shipping']) {
+  for (const heading of ['Waiting on you', 'Notes', 'In flight', 'Recently shipped', 'Next', 'Road ahead', 'Shipped', "Can't be ordered", 'Closed without shipping']) {
     assert.ok(html.includes(heading), `missing section: ${heading}`);
   }
   assert.match(html, /^<!doctype html>/);
@@ -85,7 +86,9 @@ test('renderBoard escapes every interpolated string, callouts included', () => {
   const evil = '<script>alert(1)</script>';
   const v = view();
   v.tickets[3] = { ...v.tickets[3], title: evil };
-  v.notes = { callouts: [{ title: evil, text: evil }], wave: evil };
+  v.dated = [{ title: evil, text: evil, date: evil, ref: R(3) }];
+  v.lane = [{ heading: evil, number: 1, title: evil }];
+  v.tickets[2] = { ...v.tickets[2], title: evil, forYou: true, note: evil };
   const html = renderBoard({ ...v, title: evil });
   assert.ok(!html.includes(evil), 'no raw markup survives');
   assert.ok(html.includes('&lt;script&gt;alert(1)&lt;/script&gt;'));
@@ -217,9 +220,57 @@ test('renderBoard labels each repo bar as the refs label it, so same-named repos
   assert.match(html, /<b>b\/web<\/b> · /);
 });
 
-test('renderBoard reads only a callout\'s text', () => {
-  const html = renderBoard(view({ notes: { callouts: [{ title: 'T', html: 'only-in-html' }] } }));
+test('renderBoard reads only a dated note\'s text, and draws nothing undated from board-notes', () => {
+  const html = renderBoard(view({ dated: [{ title: 'T', html: 'only-in-html', date: '2026-10-07', ref: R(3) }], notes: { callouts: [{ title: 'Undated' }], wave: 'Old wave line' } }));
   assert.ok(!html.includes('only-in-html'));
+  assert.ok(!html.includes('Undated') && !html.includes('Old wave line'));
+});
+
+/** The page's text between two headings. */
+const section = (html, from, to) => html.slice(html.indexOf(`<h2>${from}`), html.indexOf(`<h2>${to}`));
+
+test('a dated note shows its date and links its ticket', () => {
+  const s = section(renderBoard(view()), 'Notes', 'In flight');
+  assert.match(s, /Pick a rule/);
+  assert.match(s, /Oct 7/);
+  assert.match(s, /href="https:\/\/github\.com\/o\/r\/issues\/3">r#3</);
+  assert.ok(!renderBoard(view({ dated: [] })).includes('<h2>Notes'), 'no notes, no section');
+});
+
+test('"Waiting on you" lists every open ticket marked for you, says how many tickets one still waits on, and leaves closed ones out', () => {
+  const v = view();
+  v.tickets[0].forYou = true; // shipped
+  Object.assign(v.tickets[2], { forYou: true, openBlockers: 2 });
+  Object.assign(v.tickets[3], { forYou: true, openBlockers: 0, note: 'Listen on the phone.' });
+  const s = section(renderBoard(v), 'Waiting on you', 'Notes');
+  assert.match(s, /r#3<[\s\S]*after 2 open tickets/);
+  assert.match(s, /r#4<[\s\S]*Listen on the phone\./);
+  assert.ok(s.indexOf('r#4<') < s.indexOf('r#3<'), 'one you can act on now comes first');
+  assert.ok(!s.includes('r#1<'));
+  assert.match(section(renderBoard(view()), 'Waiting on you', 'Notes'), /No open ticket is marked for you/);
+});
+
+test('"Recently shipped" holds the five newest, newest first, with their PRs', () => {
+  const v = view();
+  v.tickets.push(...[21, 22, 23, 24, 25].map((n) => ticket(n, 'shipped', { closedAt: `2026-10-08T0${n - 20}:00:00Z` })));
+  const s = section(renderBoard(v), 'Recently shipped', 'Next');
+  assert.deepEqual([...s.matchAll(/>r#(\d+)</g)].map((m) => Number(m[1])), [1, 25, 24, 23, 22]);
+  assert.match(s, /#11</);
+});
+
+test('"Next" holds the ready tickets, the ones that free the most tickets first, and says how many it left out', () => {
+  const tickets = [1, 2, 3, 4, 5, 6, 7].map((n) => ticket(n, n === 7 ? 'blocked' : 'ready'));
+  const graph = buildGraph(tickets.map((t) => t.ref), [{ blockedBy: R(6), blocked: R(7) }], []);
+  const s = section(renderBoard(view({ tickets, graph, waves: projectWaves(graph, new Map(tickets.map((t) => [t.ref, t.status])), null), current: null })), 'Next', 'Road ahead');
+  assert.deepEqual([...s.matchAll(/>r#(\d+)</g)].map((m) => Number(m[1])), [6, 1, 2, 3, 4]);
+  assert.match(s, /1 more/);
+});
+
+test('the lane lines sit under the title, one per item, and are absent without any', () => {
+  const html = renderBoard(view({ lane: [{ heading: 'Running now', number: 2, title: 'The stack.' }, { heading: 'Next', number: 4, title: 'Close-out.' }] }));
+  assert.match(html, /Running now, lane 2: The stack\./);
+  assert.match(html, /Next, lane 4: Close-out\./);
+  assert.ok(!renderBoard(view()).includes(', lane '));
 });
 
 for (const [labels, want] of [
