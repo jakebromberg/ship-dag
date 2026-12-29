@@ -6,7 +6,7 @@
 // with its zone label. The stylesheet and the page's scripts (road ahead, burn-up keys,
 // reload) are inlined from assets.mjs so the page needs nothing beside it.
 
-import { orderSteps, formatPacific, compareRefs, leadingWaveNumber, roadTo, boardSections, sectionIndex, ticketFeature, OTHER_SECTION } from './model.mjs';
+import { MILESTONE_LABEL, orderSteps, formatDay, formatPacific, compareRefs, leadingWaveNumber, roadTo, boardSections, sectionIndex, ticketFeature, OTHER_SECTION } from './model.mjs';
 import { STAGES } from './stage.mjs';
 import { parseRef } from '../lib/ref.mjs';
 import { PAGE_CSS, ROAD_JS, BURN_JS, RELOAD_JS } from './assets.mjs';
@@ -29,6 +29,8 @@ export const STATUSES = [
   { status: 'outside', token: 'outside', tile: 'open outside this run', legend: 'Open outside this run', chip: 'Outside' },
 ];
 const SHOWN = STATUSES.filter((s) => s.legend);
+/** How many tickets the Recently shipped and Next lists hold. */
+const LATEST = 5;
 const CHIP = Object.fromEntries(STATUSES.map((s) => [s.status, s.chip]));
 
 /**
@@ -99,9 +101,10 @@ export function stepSpan(steps) {
  * @param {string} v.runId
  * @param {{url:string,label:string,title:string}|null} v.scope  link to the epic / label / set the run ships
  * @param {string} v.now  ISO instant the page was built
- * @param {Array<{ref:string,title:string,url:string,status:string,stage?:string,note?:string,labels?:string[],
+ * @param {Array<{ref:string,title:string,url:string,status:string,stage?:string,note?:string,labels?:string[],forYou?:boolean,openBlockers?:number,
  *   prs:Array<{number:number,url:string,state:'open'|'merged'|'closed'}>,closedAt?:string,shippedWave?:string,
- *   remote?:ReturnType<import('./remote.mjs').remoteSource>, tracker?:{ref:string,title:string,url:string}|null}>} v.tickets  `remote`: where a
+ *   remote?:ReturnType<import('./remote.mjs').remoteSource>, tracker?:{ref:string,title:string,url:string}|null}>} v.tickets  `forYou`: it
+ *   needs the operator's verdict, listed under Waiting on you with the `openBlockers` still before it; `remote`: where a
  *   remote host's ticket was read (`hostLine`); `tracker`: the top of its sub-issue parents below the run's epic, which
  *   with the notes' `features` puts it in a road-ahead section (`ticketFeature`); none, or absent, is Other
  * @param {ReturnType<import('./model.mjs').buildGraph>} v.graph  over the open tickets and the open blockers outside the run
@@ -116,8 +119,10 @@ export function stepSpan(steps) {
  * @param {Map<string,{label:string|null,now:boolean,outside?:true}>} v.waves  projectWaves() result
  * @param {(ref:string) => string} v.shortRef
  * @param {(repo:string) => string} v.repoLabel  `makeRepoLabel`'s labeller, over the same repos as `shortRef`
- * @param {{callouts?:Array<{owner?:string,title:string,text?:string}>, wave?:string, gates?:Record<string,string>, features?:Record<string,string>}} v.notes
- *   a callout's `text` is plain text, escaped like everything else; `features` names a ticket's road-ahead section, or a
+ * @param {Array<{title:string,text?:string,date:string,ref:string,url?:string}>} [v.dated]  `datedNotes`' `shown`; `text` is plain
+ *   text, escaped like everything else
+ * @param {Array<{heading:string,number:number,title:string}>} [v.lane]  `laneLines`' result
+ * @param {{gates?:Record<string,string>, features?:Record<string,string>}} v.notes  `features` names a ticket's road-ahead section, or a
  *   tracker's when keyed on the tracker's ref
  * @param {Array<{ref:string,url:string,title:string,dropped:number,shipped:Array<{ref:string,title:string,url:string,closedAt?:string}>}>} [v.before]
  *   `shippedBefore`'s result: what the predecessor epics shipped before this run. Counted in the headline, listed in a collapsed section.
@@ -164,7 +169,8 @@ export function renderBoard(v) {
   const h = [html`<!doctype html><html lang="en"><head><meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1">`
     + html`<noscript><meta http-equiv="refresh" content="${RELOAD_SECONDS}"></noscript><title>${v.title}</title><style>${raw(PAGE_CSS)}</style></head><body><main>`];
   h.push(html`<h1>${v.title}</h1>${v.scope && html`<p class="sub"><a href="${v.scope.url}">${v.scope.label}</a> — ${v.scope.title}</p>`}`
-    + html`<p class="meta">Updated ${formatPacific(v.now, 'long')} · run ${v.runId} · reloads every ${RELOAD_SECONDS / 60} minutes</p>`);
+    + html`<p class="meta">Updated ${formatPacific(v.now, 'long')} · run ${v.runId} · reloads every ${RELOAD_SECONDS / 60} minutes</p>`
+    + html`${(v.lane || []).map((l) => html`<p class="sub">${l.heading}, lane ${l.number}: ${l.title}</p>`)}`);
   h.push(html`<div class="tiles">${shown.map(({ status, tile }) => {
     const n = status === 'shipped' ? `${counts.shipped || 0}/${total}` : counts[status] || 0;
     return html`<div class="tile"><b>${n}</b><span>${tile}${status === 'shipped' && earlier ? ` (${earlier} before this run)` : ''}</span></div>`;
@@ -175,13 +181,19 @@ export function renderBoard(v) {
   const burn = Number.isFinite(Date.parse(v.startedAt ?? '')); // a hand-edited startedAt that is not a date skips the chart
   if (burn) { h.push(burnup(v, required, link)); }
 
-  if (notes.callouts?.length) {
-    h.push(html`<h2>Needs attention</h2><div class="callouts">${notes.callouts.map((c) => html`<div class="callout${c.owner === 'you' ? ' you' : ''}"><b>${c.title}</b>${c.text}</div>`)}</div>`);
+  // One the operator can act on now comes before one that still waits on other tickets.
+  const mine = v.tickets.filter((t) => t.forYou && t.status !== 'shipped' && t.status !== 'dropped')
+    .sort((a, b) => (a.openBlockers || 0) - (b.openBlockers || 0) || compareRefs(a.ref, b.ref));
+  h.push(html`<h2>Waiting on you <small>open tickets labelled ${MILESTONE_LABEL}</small></h2>`);
+  h.push(mine.length
+    ? html`<div class="callouts">${mine.map((t) => html`<div class="callout${t.openBlockers ? '' : ' you'}"><b>${link(t.ref)} ${t.title}</b>${list([t.openBlockers ? `after ${plural(t.openBlockers, 'open ticket')}` : 'ready for you', t.note].filter(Boolean), ' · ')}</div>`)}</div>`
+    : html`<p class="sub">No open ticket is marked for you.</p>`);
+  if (v.dated?.length) {
+    h.push(html`<h2>Notes <small>written by hand; each leaves when its ticket closes</small></h2><div class="callouts">${v.dated.map((n) => html`<div class="callout"><b>${n.title}</b>${n.text}<div class="meta">${formatDay(n.date)} · ${link(n.ref, null, n.url ?? display.get(n.ref)?.url)}</div></div>`)}</div>`);
   }
 
   const flight = v.tickets.filter((t) => t.status === 'flight').sort((a, b) => compareRefs(a.ref, b.ref));
-  const defaultSubtitle = v.current ? `wave ${v.current.id}` : '';
-  h.push(html`<h2>In flight <small>${notes.wave || defaultSubtitle}</small></h2>`);
+  h.push(html`<h2>In flight <small>${v.current ? `wave ${v.current.id}` : ''}</small></h2>`);
   h.push(flight.length
     ? html`<div class="cards">${flight.map((t) => html`<div class="card"><div class="top">${link(t.ref)}${chip('flight', t.stage)}</div>${featTag(t.ref)}${badge(t.ref)}${hostLine(t.remote)}<div class="t">${t.title}</div><div>${list(prLinks(t, ['open', 'merged']), ' ')}</div>${t.note && html`<div class="note">${t.note}</div>`}</div>`)}</div>`
     : html`<p class="sub">No PR open right now.</p>`);
@@ -190,10 +202,21 @@ export function renderBoard(v) {
     h.push(html`<p class="meta gap">Shipped this wave: ${list(just.map((t) => html`${link(t.ref)} ${list(prLinks(t, ['merged']), ' ')}`), ', ')}</p>`);
   }
 
+  const shipped = required.filter((t) => t.status === 'shipped').sort((a, b) => (b.closedAt || '').localeCompare(a.closedAt || ''));
+  if (shipped.length) {
+    h.push(html`<h2>Recently shipped</h2>${shortList(shipped.slice(0, LATEST).map((t) => html`${link(t.ref)} ${t.title} ${list(prLinks(t, ['merged']), ' ')} <span class="meta">${formatPacific(t.closedAt)}</span>`))}`);
+  }
+  // The ready tickets, the ones most others wait on first.
+  const frees = (t) => v.graph.descendants.get(t.ref)?.size ?? 0;
+  const ready = v.tickets.filter((t) => t.status === 'ready').sort((a, b) => frees(b) - frees(a) || compareRefs(a.ref, b.ref));
+  if (ready.length) {
+    h.push(html`<h2>Next <small>ready to start, those that free the most tickets first</small></h2>${shortList(ready.slice(0, LATEST).map((t) => html`${link(t.ref)} ${t.title}${frees(t) ? html` <span class="meta">frees ${plural(frees(t), 'ticket')}</span>` : ''}`))}`);
+    if (ready.length > LATEST) h.push(html`<p class="meta">${ready.length - LATEST} more in the road ahead.</p>`);
+  }
+
   h.push(html`<h2>Road ahead <small>every open ticket, in dependency order</small></h2>`);
   h.push(roadAhead(v, byRef, display, link, notes.gates || {}, badge, owned, featTag));
 
-  const shipped = required.filter((t) => t.status === 'shipped').sort((a, b) => (b.closedAt || '').localeCompare(a.closedAt || ''));
   h.push(html`<h2>Shipped <small>${plural(shipped.length, 'ticket')}, newest first</small></h2><details><summary>Show all ${shipped.length}</summary>`
     + html`<div class="tw"><table><thead><tr><th>Ticket</th><th>Feature</th><th>Title</th><th>PR</th><th>Wave</th><th>Closed</th></tr></thead><tbody>${shipped.map((t) => {
       const merged = prLinks(t, ['merged']);
@@ -214,6 +237,9 @@ export function renderBoard(v) {
     + html`<script data-period="${RELOAD_SECONDS}">${raw(RELOAD_JS)}</script><script>${raw(ROAD_JS)}</script>${burn ? html`<script>${raw(BURN_JS)}</script>` : ''}</body></html>`);
   return h.join('\n');
 }
+
+/** Lines of a short list, one paragraph each. */
+const shortList = (items) => html`<div class="lines">${items.map((i) => html`<p>${i}</p>`)}</div>`;
 
 function bar(counts, total) {
   const segs = SHOWN.filter(({ status }) => counts[status]).map(({ status, token }) => html`<i style="flex:${counts[status]};background:var(--${token})"></i>`);

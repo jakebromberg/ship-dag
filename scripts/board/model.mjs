@@ -437,3 +437,9 @@ export function formatPacific(iso, style = 'short') {
   const s = `${p.month} ${p.day}, ${p.hour}:${p.minute} ${p.dayPeriod} ${p.timeZoneName}`;
   return style === 'long' ? `${p.weekday} ${s}` : s;
 }
+
+/** A YYYY-MM-DD day as the page writes days, `Oct 7`; any other text as it is. */
+export function formatDay(day) {
+  const t = new Date(`${day}T12:00:00Z`);
+  return Number.isNaN(t.getTime()) ? String(day) : new Intl.DateTimeFormat('en-US', { month: 'short', day: 'numeric', timeZone: 'UTC' }).format(t);
+}
